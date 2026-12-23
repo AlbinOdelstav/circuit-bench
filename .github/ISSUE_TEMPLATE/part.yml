@@ -1,0 +1,28 @@
+name: Request a part
+description: Ask for a component that is missing from Circuit Bench
+title: "Part request: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Everything you write here is public. Please do not include personal details.
+  - type: input
+    id: part
+    attributes:
+      label: Which part?
+      description: The exact name or model number.
+      placeholder: DRV8833 motor driver
+    validations:
+      required: true
+  - type: input
+    id: datasheet
+    attributes:
+      label: Link to the datasheet or product page
+      description: The limits for voltage and current are taken from here, so this helps the most.
+    validations:
+      required: true
+  - type: textarea
+    id: use
+    attributes:
+      label: What do you want to use it for?
+      description: For example what you connect it to and how you power it.

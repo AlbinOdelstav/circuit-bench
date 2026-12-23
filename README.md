@@ -21,6 +21,10 @@ Click **My parts** to enter which parts you own. "Only what I have" then hides t
 
 Circuits and parts you save are stored in the browser, not in the project. Move a circuit by copying it as text under **Circuits**, and your parts under **My parts**.
 
+## Missing a part?
+
+Click **Request a part** at the end of the parts list, or [fill in the form](https://github.com/AlbinOdelstav/circuit-bench/issues/new?template=part.yml). It requires a GitHub account and is public.
+
 ## Files
 
 - `engine.js`: the calculation (circuit solver, limits, checks in many states). No DOM.

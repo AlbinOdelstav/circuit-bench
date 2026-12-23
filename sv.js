@@ -259,6 +259,8 @@ I18n.dict.sv = {
   'With {0} on the gate, {1} is lost across it.': 'Med {0} på gaten tappas {1} över den.',
   '{0} is not logic level: it needs about 10 V on the gate. Calculated for a weak specimen.': '{0} är inte logiknivå: den behöver cirka 10 V på gaten. Räknat med ett svagt exemplar.',
   'My parts': 'Mina delar',
+  'Request a part': 'Önska en del',
+  'Opens a form on GitHub. Requires a GitHub account.': 'Öppnar ett formulär på GitHub. Kräver ett GitHub-konto.',
   'Enter how many you have of each part. The list is saved in this browser.': 'Fyll i hur många du har av varje del. Listan sparas i den här webbläsaren.',
   'Resistor values you have (Ω)': 'Motståndsvärden du har (Ω)',
   'I have an IRLZ44N MOSFET': 'Jag har MOSFET:en IRLZ44N',
