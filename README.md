@@ -2,6 +2,8 @@
 
 A circuit bench for Arduino and ESP32 in the browser. Drag in parts, connect wires, turn on the power and see whether the circuit holds up. If something is wrong, it shows what breaks, why, and how to fix it. Available in English and Swedish.
 
+**[Try it in your browser](https://albinodelstav.github.io/circuit-bench/)**
+
 - 38 parts: boards, motors, servos, transistors, batteries, LEDs and more.
 - Calculates the current in every part and every wire.
 - Also tries the states that are easy to forget: stalled motors, USB in and out, the board while it starts.
@@ -15,15 +17,18 @@ Download or clone the project and open `index.html` in a browser. Nothing needs 
 
 Choose the language at the top of the page. Your choice is remembered.
 
-Circuits you save are stored in the browser, not in the project. Move a circuit by copying it as text under **Circuits**.
+Click **My parts** to enter which parts you own. "Only what I have" then hides the rest, and the tips tell you when you already have the right part.
+
+Circuits and parts you save are stored in the browser, not in the project. Move a circuit by copying it as text under **Circuits**, and your parts under **My parts**.
 
 ## Files
 
 - `engine.js`: the calculation (circuit solver, limits, checks in many states). No DOM.
 - `examples.js`: ready-made circuits.
 - `draw.js`: appearance and pin positions.
-- `app.js`: the interface. `HAVE` is a copy of which parts I have at home.
+- `app.js`: the interface.
 - `i18n.js`, `sv.js`: language support and the Swedish texts.
+- `fonts/`: the Barlow typeface (SIL Open Font License).
 - `legacy.js`: opens circuits saved when the code used Swedish names.
 - `test.js`, `test.sh`: tests. Requires Node. Run `sh test.sh`, or one section at a time with `node test.js physics|examples|faults|random|language`.
 

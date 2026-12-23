@@ -386,6 +386,8 @@ function localName(s, extra = []) { if (typeof s !== 'string') return s; const [
 function localize(d) { for (const p of d.parts) { if (p.name) p.name = localName(p.name); if (p.title) p.title = localName(p.title); } return d; }
 const pinName = k => k[0] === 'G' && k[1] !== 'N' ? 'GPIO' + k.slice(1) : k;
 
+const haveFet = () => (root.Engine.have.irlz44n ? _t(' You have one at home.') : '');
+
 /* ---------- Diagnosis of a solved circuit ---------- */
 function diagnose(C, add, works, boot) {
   const v = C.net.v, V = (a, b) => C.v(a, b), Z = C.net;
@@ -403,7 +405,7 @@ function diagnose(C, add, works, boot) {
   const ledCheck = (p, e, a, k, vf, n, what) => {
     const i = e.I[0], u = V(p.id + '.' + a, p.id + '.' + k);
     if (i > 0.002) works(p, what);
-    if (i > 0.03) { const vs = supplyAt(p.id + '.' + a, p.id + '.' + k), r = resFor(vs, vf, 0.013); add('burn', p, 'led' + a, n + _t(' burns out'), _t`It gets ${fA(i)}. A regular LED is happy at 5–20 mA and can take 30 mA at most.`, _t`An LED does not limit the current by itself. Once the voltage reaches about ${fV(vf)} it lets through everything it can get${i > 0.1 ? _t(', so it flashes once and dies') : _t(', so it heats up and goes dark after a while')}.`, _t`Put a ${fR(r)} resistor in series with the LED${[220, 560, 1000, 4700].includes(r) ? _t(' (you have one at home)') : ''}.`, i, 0.03, 'A'); }
+    if (i > 0.03) { const vs = supplyAt(p.id + '.' + a, p.id + '.' + k), r = resFor(vs, vf, 0.013); add('burn', p, 'led' + a, n + _t(' burns out'), _t`It gets ${fA(i)}. A regular LED is happy at 5–20 mA and can take 30 mA at most.`, _t`An LED does not limit the current by itself. Once the voltage reaches about ${fV(vf)} it lets through everything it can get${i > 0.1 ? _t(', so it flashes once and dies') : _t(', so it heats up and goes dark after a while')}.`, _t`Put a ${fR(r)} resistor in series with the LED${(root.Engine.have.values || []).includes(r) ? _t(' (you have one at home)') : ''}.`, i, 0.03, 'A'); }
     else if (i > 0.0215) add('risk', p, 'led' + a, n + _t(' gets slightly too much current'), _t`It gets ${fA(i)}. The recommended maximum is 20 mA.`, _t('It lights up but ages faster.'), _t`Pick a larger resistor, for example ${fR(resFor(supplyAt(p.id + '.' + a, p.id + '.' + k), vf, 0.013))}.`, i, 0.02, 'A');
     if (u < -5) add('risk', p, 'rev' + a, n + _t(' gets reverse voltage'), _t`${fV(-u)} the wrong way. The limit is 5 V.`, _t('An LED can take almost no reverse voltage and may be damaged.'), _t('Turn the LED around: long leg towards plus.'), -u, 5, 'V');
     if (u < -1.5) works(p, 'rev');
@@ -503,9 +505,9 @@ function diagnose(C, add, works, boot) {
     else if (p.type === 'fet') {
       const s = o.spec, i = o.e.I[0], ds = V(id + 'D', id + 'S'), gs = V(id + 'G', id + 'S'), P = Math.abs(i * ds) + Math.abs(o.b.I[0] * ds), Tj = TA + 62 * P; if (i > 0.0005) works(p, 'on');
       if (Math.abs(gs) > s.vgs) add('burn', p, 'gs', _t`The gate of ${nm} breaks down`, _t`${fV(gs)} between gate and source. ${p.kind} can take ${fV(s.vgs)}.`, _t('The insulation in the gate is thinner than a hair and fails instantly.'), _t('Drive the gate with 5 V from the board.'), Math.abs(gs), s.vgs, 'V');
-      if (Tj > s.tj) add(P > 8 ? 'fire' : 'burn', p, 'T', _t`${nm} (${p.kind}) overheats`, _t`${fW(P)} of heat in it, which means ${fT(Tj)} without a heatsink. It can take ${s.tj} °C.`, !s.logic && gs < 8 && gs > 2 ? _t`${p.kind} needs about 10 V on the gate to open fully. At ${fV(gs)} it sits half open and becomes a heating element.` : _t('Current times voltage drop becomes heat.'), !s.logic ? _t('Switch to an IRLZ44N, which opens fully at 5 V. You have one at home.') : _t('Reduce the current, check that the gate gets 5 V and add a heatsink.'), Tj, s.tj, '°C');
-      else if (Tj > 80) add('risk', p, 'T', _t`${nm} (${p.kind}) gets hot`, _t`${fW(P)} of heat gives ${fT(Tj)} without a heatsink.`, !s.logic && gs < 8 ? _t`${p.kind} does not open fully at ${fV(gs)}.` : _t('It is hot enough to burn you, and PLA nearby softens at 60 °C.'), !s.logic ? _t('Switch to an IRLZ44N.') : _t('Add a heatsink.'), Tj, 80, '°C');
-      else if (!s.logic && gs > 2.5 && gs < 8 && ds > 0.7) add('fail', p, 'half', _t`${nm} (${p.kind}) does not open fully`, _t`With ${fV(gs)} on the gate, ${fV(ds)} is lost across it.`, _t`${p.kind} is not logic level: it needs about 10 V on the gate. Calculated for a weak specimen.`, _t('Switch to an IRLZ44N, which you have at home.'));
+      if (Tj > s.tj) add(P > 8 ? 'fire' : 'burn', p, 'T', _t`${nm} (${p.kind}) overheats`, _t`${fW(P)} of heat in it, which means ${fT(Tj)} without a heatsink. It can take ${s.tj} °C.`, !s.logic && gs < 8 && gs > 2 ? _t`${p.kind} needs about 10 V on the gate to open fully. At ${fV(gs)} it sits half open and becomes a heating element.` : _t('Current times voltage drop becomes heat.'), !s.logic ? _t('Switch to an IRLZ44N, which opens fully at 5 V.') + haveFet() : _t('Reduce the current, check that the gate gets 5 V and add a heatsink.'), Tj, s.tj, '°C');
+      else if (Tj > 80) add('risk', p, 'T', _t`${nm} (${p.kind}) gets hot`, _t`${fW(P)} of heat gives ${fT(Tj)} without a heatsink.`, !s.logic && gs < 8 ? _t`${p.kind} does not open fully at ${fV(gs)}.` : _t('It is hot enough to burn you, and PLA nearby softens at 60 °C.'), !s.logic ? _t('Switch to an IRLZ44N.') + haveFet() : _t('Add a heatsink.'), Tj, 80, '°C');
+      else if (!s.logic && gs > 2.5 && gs < 8 && ds > 0.7) add('fail', p, 'half', _t`${nm} (${p.kind}) does not open fully`, _t`With ${fV(gs)} on the gate, ${fV(ds)} is lost across it.`, _t`${p.kind} is not logic level: it needs about 10 V on the gate. Calculated for a weak specimen.`, _t('Switch to an IRLZ44N.') + haveFet());
       if (ds > s.vds) add('burn', p, 'ds', _t`${nm} gets too much voltage`, fV(ds), _t`It can take ${fV(s.vds)}.`, _t('Pick another type.'), ds, s.vds, 'V');
       if (o.b.I[0] > 0.02) add('risk', p, 'rev', _t`${nm} is mounted backwards`, _t`${fA(o.b.I[0])} flows through the built-in diode.`, _t('A MOSFET always conducts from source to drain, even when it is off. The load can then not be switched off.'), _t('Swap D and S: S goes to GND, D to the load\'s minus.'));
     }
@@ -673,6 +675,7 @@ function* check(d0) {
 }
 function checkAll(d) { const g = check(d); let r; do r = g.next(); while (!r.done); return r.value; }
 
-root.Engine = { norm, localName, localize, Circuit, check, checkAll, diagnose, T, BOARDS, BATT, CAPS, CABLE, LEDS, FETS, MOTORS, DIOD, MODES, mode, drive, isOut, label, pinName, fA, fV, fW, fR, RANK };
+// have: what the user owns, set by the interface. { values: [resistor values in ohms], irlz44n: true }
+root.Engine = { have: {}, norm, localName, localize, Circuit, check, checkAll, diagnose, T, BOARDS, BATT, CAPS, CABLE, LEDS, FETS, MOTORS, DIOD, MODES, mode, drive, isOut, label, pinName, fA, fV, fW, fR, RANK };
 if (typeof module !== 'undefined') module.exports = root.Engine;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -61,6 +61,9 @@ if (want('faults')) { // one of every part loose on the bench must not disturb a
   const d = EX.find(e => e.id === 'servo').make(), r = E.checkAll({ parts: [...d.parts, ...Object.keys(E.T).map((k, i) => ({ type: k, id: 'z' + i, x: 0, y: 0, rot: 0 }))], wires: d.wires }); t('loose parts on the bench', !r.bad && !r.issues.some(i => ['fire', 'burn', 'risk'].includes(i.sev)), r.bad + ' ' + r.issues.map(i => i.sev + ' ' + i.title).join('; '));
   const e = new E.Circuit({ parts: [], wires: [] }); t('empty bench', e.run({ pins: {}, c: {}, usb: {} }) && E.checkAll({ parts: [], wires: [] }).verdict === 'idle'); }
 
+// --- Tips about what you own follow your own list ---
+if (want('faults')) { const texts = d => E.checkAll(d).issues.map(i => i.fix).join(' '), irf = EX.find(e => e.id === 'f-irf').make(); E.have = {}; t('no claims about owned parts by default', !/at home/.test(texts(led(47)) + texts(irf))); const r = /Put a ([\d.]+) (k?)Ω/.exec(texts(led(47))); E.have = { values: [r[1] * (r[2] ? 1000 : 1)], irlz44n: true }; t('says so when you own the resistor', /at home/.test(texts(led(47)))); t('says so when you own the MOSFET', /at home/.test(texts(irf))); E.have = {}; }
+
 // --- Languages: every text has a Swedish version, and circuits saved with the old Swedish names still open ---
 if (want('language')) {
   const fs = require('fs'), sv = I.dict.sv, nums = s => (s.match(/\{\d+\}/g) || []).sort().join(), un = s => s.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c)), gone = [];
