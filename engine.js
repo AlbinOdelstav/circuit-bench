@@ -132,11 +132,18 @@ class Net {
   }
   // Fallback for hard circuits: start with extra leakage in every node and step it down to zero
   homotopy() { this.v.fill(0); for (const j of this.junc) j.v = 0; for (const g of [1, 0.1, 0.01, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7]) this.newton(g, true); return this.newton(0, true); }
-  newton(shunt = 0, warm = false) {
+  // Second fallback, for sources that take turns (for example USB and a regulator with nearly the same voltage): let the voltages
+  // creep towards the answer, as if every node had a capacitor. Each step stays close to the previous one, so nothing jumps back and forth
+  creep() {
+    this.v.fill(0); for (const j of this.junc) j.v = 0; for (const e of this.els) if (e.m !== undefined) e.m = null; let g = 10, k = 0;
+    while (g > 1e-7 && k++ < 90) { const v0 = this.v.slice(), m0 = this.els.map(e => e.m), j0 = this.junc.map(j => j.v); if (this.newton(g, true, v0)) g /= 3; else { this.v.set(v0); this.els.forEach((e, i) => { if (e.m !== undefined) e.m = m0[i]; }); this.junc.forEach((j, i) => { j.v = j0[i]; }); g *= 2; } }
+    return this.newton(0, true);
+  }
+  newton(shunt = 0, warm = false, pull = null) {
     const n = this.n, A = this.A, b = new Float64Array(n); let v = this.v; const loc = [0, 0, 0];
     for (const j of this.junc) j.free = false; for (const e of this.els) if (e.m !== undefined) { if (!warm) e.m = null; e.free = false; e.skip = false; }
     for (let it = 0; it < 120; it++) {
-      A.fill(0); b.fill(0); for (let i = 0; i < n; i++) A[i * n + i] = 1e-9 + shunt; A[this.gnd * n + this.gnd] += 1; for (const i of this.ref) A[i * n + i] += 1e-7;
+      A.fill(0); b.fill(0); for (let i = 0; i < n; i++) A[i * n + i] = 1e-9 + shunt; if (pull) for (let i = 0; i < n; i++) b[i] = shunt * pull[i]; A[this.gnd * n + this.gnd] += 1; for (const i of this.ref) A[i * n + i] += 1e-7;
       for (const e of this.els) {
         const m = e.n.length; for (let r = 0; r < m; r++) loc[r] = v[e.n[r]]; EV[e.t](e, loc);
         for (let r = 0; r < m; r++) { const R = e.n[r]; let s = -e.I[r]; for (let c = 0; c < m; c++) { const J = e.J[r * m + c]; A[R * n + e.n[c]] += J; s += J * loc[c]; } b[R] += s; }
@@ -215,7 +222,7 @@ const BATT = {
 };
 const CAPS = { '100 nF ceramic': { C: 1e-7, V: 50 }, '10 µF 25 V': { C: 1e-5, V: 25, pol: 1 }, '100 µF 16 V': { C: 1e-4, V: 16, pol: 1 }, '470 µF 16 V': { C: 4.7e-4, V: 16, pol: 1 }, '1000 µF 16 V': { C: 1e-3, V: 16, pol: 1 }, '1000 µF 6.3 V': { C: 1e-3, V: 6.3, pol: 1 } };
 const DIOD = { '1N4007': { vf: 0.78, at: 0.1, rs: 0.1, max: 1, vr: 1000 }, '1N5819': { vf: 0.33, at: 0.1, rs: 0.12, max: 1, vr: 40 } };
-const FETS = { 'IRLZ44N': { Vth: 2, K: 13.3, vgs: 16, vds: 55, id: 41, tj: 175, logic: 1 }, 'IRF520': { Vth: 3.5, K: 0.6, vgs: 20, vds: 100, id: 9.2, tj: 175 } };
+const FETS = { 'IRLZ44N': { Vth: 2, K: 13.3, vgs: 16, vds: 55, id: 41, tj: 175, von: 4, logic: 1 }, 'IRF520': { Vth: 3.5, K: 0.6, vgs: 20, vds: 100, id: 9.2, tj: 175, von: 10 } };
 const MOTORS = { 'TT gear motor (3–6 V)': { V: 6, R: 4, i0: 0.2, min: 2, max: 6.6, dead: 9 }, 'DC motor 6/9 V': { V: 9, R: 9, i0: 0.12, min: 3, max: 9.9, dead: 14 }, 'N20 gear motor 6 V': { V: 6, R: 8, i0: 0.08, min: 2, max: 6.6, dead: 9 }, '12 V motor (775 type)': { V: 12, R: 0.8, i0: 1.2, min: 5, max: 13.5, dead: 20 } };
 const CABLE = { 'Dupont (AWG28)': { r: 0.06, ok: 1, max: 3 }, '0.5 mm²': { r: 0.015, ok: 3, max: 8 }, '1.5 mm²': { r: 0.005, ok: 10, max: 16 } };
 const modR = (c, p, a, b, i, v, tag) => { const id = p.id + '.'; c.net.diode(id + b, id + a, 0.9, 0.5, 0.05, 0.3, p.id, 'rev'); return c.net.add('R', [id + a, id + b], { g: i / v, on: i / v }, p.id, tag || 'load'); };
@@ -226,7 +233,7 @@ const def = (id, o) => { T[id] = o; };
 for (const k in BOARDS) def(k, { name: BOARDS[k].name, cat: 'Boards', board: BOARDS[k], pre: 'Board', terms: [...BOARDS[k].io, ...BOARDS[k].gnds, '5V', '3V3', ...(k === 'esp32' ? [] : ['VIN']), ...(BOARDS[k].jack ? ['J+', 'J-'] : [])], props: { usb: true, pins: {}, rules: [], excl: false }, build: buildBoard(BOARDS[k]) });
 
 def('battery', { name: 'Battery', cat: 'Power', src: 1, terms: ['+', '-'], props: { kind: '9V block' }, opts: { kind: Object.keys(BATT) },
-  build(c, p) { const b = BATT[p.kind]; const e = c.net.add('SRC', [p.id + '.+', p.id + '.-'], { E: b.E, R: b.R, lim: 1e4 }, p.id, 'src'); return { src: e, spec: b, V: b.E }; } });
+  build(c, p) { const b = BATT[p.kind]; const e = c.net.add('SRC', [p.id + '.+', p.id + '.-'], { E: b.E, R: b.R, lim: 1e4 }, p.id, 'src'); return { src: e, spec: b, V: b.E, set(x) { e.E = b.E * x.low; e.R = b.R * (1 + 4 * (1 - x.low)); } }; } }); // a drained battery has lower voltage and higher internal resistance
 def('adapter', { name: 'Power adapter', cat: 'Power', src: 1, terms: ['+', '-'], props: { V: 5, A: 3 },
   build(c, p) { const e = c.net.add('SRC', [p.id + '.+', p.id + '.-'], { E: +p.V, R: 0.03, lim: p.A * 1.3, uni: 1 }, p.id, 'src'); return { src: e, V: +p.V }; } });
 def('supply', { name: 'Bench supply', cat: 'Power', src: 1, terms: ['+', '-'], props: { V: 5, A: 0.5 },
@@ -238,8 +245,9 @@ def('buck', { name: 'LM2596 step-down', cat: 'Power', terms: ['IN+', 'IN-', 'OUT
   } });
 def('v7805', { name: '7805 regulator', cat: 'Power', terms: ['IN', 'GND', 'OUT'], props: {}, need: ['IN', 'GND', 'OUT'],
   build(c, p) { const i = p.id + '.'; const r = c.net.add('REG', [i + 'IN', i + 'OUT', i + 'GND'], { V: 5, R: 0.03, lim: 1.8, drop: 2 }, p.id, 'reg'); c.net.add('R', [i + 'IN', i + 'GND'], { g: 0.0005 }, p.id, 'custom'); c.net.diode(i + 'GND', i + 'IN', 0.9, 1, 0.05, 0.1, p.id, 'rev'); return { reg: r }; } });
+// Fast 5×20 mm fuse: holds for an hour at 1.5 times its rating and up to 30 min at 2.1 times. Only from 2.75 times is it sure to blow within seconds
 def('fuse', { name: 'Fuse', cat: 'Power', terms: ['1', '2'], props: { A: 1 },
-  build(c, p) { const e = sw(c, p, '1', '2', 'fuse'); return { e, set(x) { e.g = x.s.blown ? OPEN : 1 / Math.max(0.02, 0.1 / p.A); }, post(v, s) { if (!s.blown && Math.abs(e.I[0]) > p.A * 1.5) { s.blown = Math.abs(e.I[0]); return true; } } }; } });
+  build(c, p) { const e = sw(c, p, '1', '2', 'fuse'); return { e, set(x) { e.g = x.s.blown ? OPEN : 1 / Math.max(0.02, 0.1 / p.A); }, post(v, s) { if (!s.blown && Math.abs(e.I[0]) > p.A * 2.75) { s.blown = Math.abs(e.I[0]); return true; } } }; } });
 
 def('resistor', { name: 'Resistor', cat: 'Basics', terms: ['1', '2'], props: { R: 220, W: 0.25 },
   build(c, p) { return { e: c.net.add('R', [p.id + '.1', p.id + '.2'], { g: 1 / Math.max(0.1, +p.R) }, p.id, 'R') }; } });
@@ -346,11 +354,11 @@ class Circuit {
     const S = x.state || (this.state = {}); this.x = x; if (!this.net.n) return true;
     for (const e of this.net.els) if (e.t === 'CAP') e.dt = x.dt || 0;
     if (!x.dt && !x.warm) { this.net.v.fill(0); for (const j of this.net.junc) j.v = 0; }
-    const ctx = p => ({ s: S[p.id] || (S[p.id] = {}), c: q => x.c && x.c[q.id] !== undefined ? x.c[q.id] : q[T[q.type].ctl], stall: x.stall, usb: q => x.usb && x.usb[q.id] !== undefined ? x.usb[q.id] : q.usb, pin: (q, k) => { const m = x.pins && x.pins[q.id]; return m && m[k] !== undefined ? m[k] : null; } });
+    const ctx = p => ({ s: S[p.id] || (S[p.id] = {}), low: x.low && x.low[p.id] || 1, c: q => x.c && x.c[q.id] !== undefined ? x.c[q.id] : q[T[q.type].ctl], stall: x.stall, usb: q => x.usb && x.usb[q.id] !== undefined ? x.usb[q.id] : q.usb, pin: (q, k) => { const m = x.pins && x.pins[q.id]; return m && m[k] !== undefined ? m[k] : null; } });
     this.osc = null; const flips = {};
     for (let k = 0; k < 60; k++) {
       for (const p of this.parts) { const o = this.o[p.id]; if (o.set) o.set(ctx(p)); }
-      if (!this.net.newton()) { if (!this.net.homotopy()) return this.ok = false; }
+      if (!this.net.newton()) { if (!this.net.homotopy() && !this.net.creep()) return this.ok = false; }
       let ch = false; for (const p of this.parts) { const o = this.o[p.id]; if (o.post && o.post(this.net.v, S[p.id] || (S[p.id] = {}))) { ch = true; flips[p.id] = (flips[p.id] || 0) + 1; } }
       if (!ch) return this.ok = true;
       if (k === 59) { const m = Math.max(...Object.values(flips)); this.osc = Object.keys(flips).filter(i => flips[i] > m / 2); }
@@ -389,7 +397,8 @@ const pinName = k => k[0] === 'G' && k[1] !== 'N' ? 'GPIO' + k.slice(1) : k;
 const haveFet = () => (root.Engine.have.irlz44n ? _t(' You have one at home.') : '');
 
 /* ---------- Diagnosis of a solved circuit ---------- */
-function diagnose(C, add, works, boot) {
+// use(part, what, value, limit, unit) reports how close a part is to its limit, also when nothing is wrong
+function diagnose(C, add, works, boot, use = () => {}) {
   const v = C.net.v, V = (a, b) => C.v(a, b), Z = C.net;
   const srcV = Math.max(0, ...C.parts.map(p => C.o[p.id].V || 0));
   const resFor = (vs, vf, i) => { const r = (vs - vf) / i; return [100, 150, 220, 330, 470, 560, 1000, 1500, 2200, 4700].find(x => x >= r * 0.97) || 10000; };
@@ -403,7 +412,7 @@ function diagnose(C, add, works, boot) {
     return u >= lo && u <= dead;
   };
   const ledCheck = (p, e, a, k, vf, n, what) => {
-    const i = e.I[0], u = V(p.id + '.' + a, p.id + '.' + k);
+    const i = e.I[0], u = V(p.id + '.' + a, p.id + '.' + k); use(p, _t('current'), i, 0.02, 'A');
     if (i > 0.002) works(p, what);
     if (i > 0.03) { const vs = supplyAt(p.id + '.' + a, p.id + '.' + k), r = resFor(vs, vf, 0.013); add('burn', p, 'led' + a, n + _t(' burns out'), _t`It gets ${fA(i)}. A regular LED is happy at 5–20 mA and can take 30 mA at most.`, _t`An LED does not limit the current by itself. Once the voltage reaches about ${fV(vf)} it lets through everything it can get${i > 0.1 ? _t(', so it flashes once and dies') : _t(', so it heats up and goes dark after a while')}.`, _t`Put a ${fR(r)} resistor in series with the LED${(root.Engine.have.values || []).includes(r) ? _t(' (you have one at home)') : ''}.`, i, 0.03, 'A'); }
     else if (i > 0.0215) add('risk', p, 'led' + a, n + _t(' gets slightly too much current'), _t`It gets ${fA(i)}. The recommended maximum is 20 mA.`, _t('It lights up but ages faster.'), _t`Pick a larger resistor, for example ${fR(resFor(supplyAt(p.id + '.' + a, p.id + '.' + k), vf, 0.013))}.`, i, 0.02, 'A');
@@ -414,7 +423,7 @@ function diagnose(C, add, works, boot) {
   if (C.osc) for (const id of C.osc) { const p = C.byId[id]; if (T[p.type].board) add('risk', p, 'osc', label(p) + _t(' keeps restarting'), _t('When the board turns on its outputs, the voltage drops so far that the board shuts down. Then the load lets go, the board starts again, and it all repeats.'), _t('The power source cannot handle the load.'), _t('Give motors and servos their own power source, with GND shared with the board.')); else add('risk', p, 'osc', label(p) + _t(' keeps switching on and off'), _t('The circuit never settles.'), _t('Usually the voltage drops when the part turns on, which turns it off again.'), _t('Check that the power source is strong enough for everything connected.')); }
 
   for (let k = 0; k < C.w.length; k++) {
-    const w = C.d.wires[k], s = CABLE[w.kind || 'Dupont (AWG28)'], i = Math.abs(C.w[k].I[0]), q = { id: 'w:' + w.id };
+    const w = C.d.wires[k], s = CABLE[w.kind || 'Dupont (AWG28)'], i = Math.abs(C.w[k].I[0]), q = { id: 'w:' + w.id }; use(q, _t('current'), i, s.ok, 'A');
     if (i > s.max) add('fire', q, 'w', _t('A wire gets dangerously hot'), _t`${fA(i)} flows through the wire. ${_t(w.kind || 'Dupont (AWG28)')} can handle about ${fA(s.ok)} continuously.`, _t('Thin copper is heated by the current. At a current this high the plastic melts, and it can set fire to things nearby.'), _t('Find the cause of the high current first. If the current is intended, the wire must be thicker, with a fuse close to the power source.'), i, s.ok, 'A');
     else if (i > s.ok * 1.02) add('risk', q, 'w', _t('A wire is too thin for the current'), _t`${fA(i)} flows through the wire. ${_t(w.kind || 'Dupont (AWG28)')} can handle about ${fA(s.ok)} continuously.`, _t('The wire, and above all its connectors, get warm. Short peaks are fine, but not minute after minute.'), _t('Use a thicker wire right here.'), i, s.ok, 'A');
   }
@@ -431,16 +440,16 @@ function diagnose(C, add, works, boot) {
     }
     for (const x of t.need || []) if (!C.used(id + x)) add('fail', p, 'need', _t`${nm} is not fully connected`, _t`Nothing is connected to ${(t.need.filter(y => !C.used(id + y))).join(', ')}.`, _t('The part needs those pins to work.'), _t('Run a wire to every missing pin.'));
 
-    if (t.board) boardCheck(C, p, o, st, add, works, boot);
+    if (t.board) boardCheck(C, p, o, st, add, works, boot, use);
     else if (t.src) {
       const i = -o.src.I[0], u = V(id + '+', id + '-'), lim = p.type === 'battery' ? o.spec.max : +p.A; if (i > 0.001) works(p, 'on');
       if (p.type === 'battery') {
-        const b = o.spec;
+        const b = o.spec; use(p, _t('current'), i, b.ok, 'A');
         if (i > b.max) { const tr = C.trace(o.src); add('fire', p, 'short', i > 0.6 * b.E / (b.R + 0.05) ? _t`Short circuit on ${nm}` : _t`${nm} is badly overloaded`, _t`The battery is forced to deliver ${fA(i)}. It is built for about ${fA(b.max)} at most. ${tr.text}`, b.li ? _t('A lithium battery can deliver an enormous current. The wires glow and the cell can catch fire, and a lithium fire is nearly impossible to put out.') : _t('All the energy turns into heat in the battery and wires. The battery gets scorching hot and can leak or burst, and the wires can melt.'), _t('Do not switch on. Break the highlighted path, or add the missing load. Always put a fuse right next to battery plus.'), i, b.max, 'A', tr.ids); }
         else if (i > b.ok * 1.05) add('risk', p, 'load', _t`${nm} is struggling`, _t`${fA(i)} is being drawn. The battery is comfortable up to about ${fA(b.ok)}, and the voltage drops to ${fV(u)}.`, _t('Internal resistance eats up the voltage. The battery gets warm and drains quickly.') + (p.kind === '9V block' ? _t(' 9V blocks are made for smoke alarms, not motors.') : ''), p.kind === '9V block' ? _t('Use 4×AA or 6×AA instead.') : _t('Use a stronger power source.'), i, b.ok, 'A');
         if (i < -0.01) add('fire', p, 'charge', _t`${nm} is being charged backwards`, _t`Another power source is pushing ${fA(-i)} into the battery.`, b.li ? _t('Lithium may only be charged with a proper charging circuit. Otherwise the cell can catch fire.') : _t('Regular batteries must not be charged. Gas builds up inside and they can leak or burst.'), _t('Never connect the plus of two power sources together. Pick one of them.'), -i, 0.01, 'A');
       } else {
-        const lab = p.type === 'supply';
+        const lab = p.type === 'supply'; use(p, _t('current'), i, lim, 'A');
         if (i > lim * 1.02) { const tr = C.trace(o.src), short = u < 0.5 * p.V; if (lab) add('risk', p, 'short', _t`${nm} hits its current limit`, _t`The circuit wants more than ${fA(lim)}, so the voltage drops to ${fV(u)}. ${short ? tr.text : ''}`, _t('The bench supply protects the circuit by holding back the current. That is good, but something draws more than you planned for.'), short ? _t('Look for a short circuit along the highlighted path.') : _t('Raise the limit only if you know the circuit should draw that much.'), i, lim, 'A', tr.ids);
           else add(short ? 'fire' : 'risk', p, 'short', short ? _t`Short circuit on ${nm}` : _t`${nm} is too weak`, _t`The circuit draws more than the ${fA(lim)} the adapter can deliver${short ? '' : _t(' (over ') + fA(i) + ')'}. ${short ? tr.text : ''}`, short ? _t('A good adapter shuts itself off, but a cheap one can overheat. Wires and parts along the way may melt before that.') : _t('The adapter gets too hot, the voltage drops and the board may restart. A cheap adapter without protection can overheat.'), short ? _t('Do not switch on. Break the highlighted path.') : _t`Pick an adapter rated for at least ${fA(Math.ceil(i * 1.4 * 2) / 2)}, or run fewer things at once.`, i, lim, 'A', tr.ids); }
         else if (i > lim * 0.8 && !lab) add('tip', p, 'margin', _t`${nm} has little headroom`, _t`It is running at ${Math.round(i / lim * 100)}% (${fA(i)} of ${fA(lim)}).`, _t('Cheap adapters rarely sustain their rated current for long.'), _t('Aim for 80% at most.'), i, lim, 'A');
@@ -448,28 +457,28 @@ function diagnose(C, add, works, boot) {
       }
     }
     else if (p.type === 'resistor') {
-      const i = o.e.I[0], P = i * i * p.R, W = +p.W; if (Math.abs(i) > 1e-7) works(p, 'on');
+      const i = o.e.I[0], P = i * i * p.R, W = +p.W; if (Math.abs(i) > 1e-7) works(p, 'on'); use(p, _t('heat'), P, W, 'W');
       if (P > W * 1.02) add(P > 2 && P > 3 * W ? 'fire' : 'burn', p, 'P', _t`${nm} (${fR(+p.R)}) gets too hot`, _t`${fW(P)} of heat in a resistor rated for ${fW(W)}.`, _t('All the power turns into heat in a tiny body. It smokes, discolors and can burn a hole in the breadboard.'), _t`Pick a resistor of at least ${fR(Math.ceil(P / W * 1.6) * p.R)} if the circuit allows it, or one with a higher power rating.`, P, W, 'W');
       else if (P > W * 0.6) add('risk', p, 'P', _t`${nm} (${fR(+p.R)}) gets very hot`, _t`${fW(P)} of the allowed ${fW(W)}.`, _t('The surface can exceed 100 °C. Keep it away from PLA, which softens at 60 °C.'), _t('Pick a higher resistance or a higher power rating.'), P, W, 'W');
     }
     else if (p.type === 'pot') {
-      const lim = Math.sqrt(0.2 / p.R), i = Math.max(Math.abs(o.a.I[0]), Math.abs(o.b.I[0])); if (i > 1e-7) works(p, 'on');
+      const lim = Math.sqrt(0.2 / p.R), i = Math.max(Math.abs(o.a.I[0]), Math.abs(o.b.I[0])); if (i > 1e-7) works(p, 'on'); use(p, _t('current'), i, lim, 'A');
       if (i > lim * 1.5) add('burn', p, 'I', _t`${nm} burns out`, _t`${fA(i)} flows through part of the track. It can take ${fA(lim)}.`, _t('When the knob is turned towards the end there is almost no resistance left, and all the current goes through a tiny piece of the track.'), _t('Use the potentiometer only as a voltage divider: one end to 5V, the other to GND and the middle to an analog pin. If it is in series with something, a fixed resistor is needed too.'), i, lim, 'A');
       else if (i > lim) add('risk', p, 'I', _t`${nm} is under heavy load`, _t`${fA(i)} through the track. It can take ${fA(lim)}.`, _t('The track gets warm and wears out.'), _t('Add a fixed resistor in series.'), i, lim, 'A');
     }
     else if (p.type === 'capacitor') {
-      const u = V(id + '+', id + '-'), s = o.spec; if (Math.abs(u) > 0.1) works(p, 'on');
+      const u = V(id + '+', id + '-'), s = o.spec; if (Math.abs(u) > 0.1) works(p, 'on'); use(p, _t('voltage'), Math.abs(u), s.V, 'V');
       if (s.pol && u < -0.5) add('burn', p, 'pol', _t`${nm} is backwards and can explode`, _t`${fV(u)} between plus and minus.`, _t('An electrolytic capacitor only tolerates voltage one way. The wrong way, gas builds up inside until the top bursts with a bang and hot liquid sprays out.'), _t('Turn it around. The striped side is minus and goes to GND. Wear glasses the first time you switch on.'));
       else if (Math.abs(u) > s.V * 1.02) add('burn', p, 'V', _t`${nm} gets too much voltage`, _t`${fV(u)} on a capacitor rated ${fV(s.V)}.`, _t('The insulation inside breaks down, and the capacitor can crack or pop.'), _t`Pick one rated for at least ${fV(Math.ceil(Math.abs(u) * 1.5))}.`, Math.abs(u), s.V, 'V');
       else if (Math.abs(u) > s.V * 0.85) add('tip', p, 'V', _t`${nm} has little voltage headroom`, _t`${fV(u)} of ${fV(s.V)}.`, _t('It lasts longer with some headroom.'), _t('Aim for a voltage rating 1.5 times higher.'), Math.abs(u), s.V, 'V');
     }
     else if (p.type === 'diode') {
-      const i = o.e.I[0], u = V(id + 'K', id + 'A'), s = o.spec, P = Math.max(0, i * -u); if (Math.abs(u) > 0.1) works(p, 'on');
+      const i = o.e.I[0], u = V(id + 'K', id + 'A'), s = o.spec, P = Math.max(0, i * -u); if (Math.abs(u) > 0.1) works(p, 'on'); use(p, _t('current'), i, s.max, 'A'); use(p, _t('reverse voltage'), u, s.vr, 'V');
       if (i > s.max * 1.02) add(P > 3 ? 'fire' : 'burn', p, 'I', _t`${nm} (${p.kind}) overheats from the current`, _t`${fA(i)} flows through the diode. It can take ${fA(s.max)} continuously.`, _t('If the diode sits across a motor, it is probably reversed. It then becomes a shortcut from plus to minus instead of protection.'), _t('Check the ring on the diode (the cathode, K). As protection across a motor, the ring goes towards plus.'), i, s.max, 'A');
       if (u > s.vr) add('burn', p, 'Vr', _t`${nm} breaks down in reverse`, _t`${fV(u)} the wrong way. ${p.kind} can take ${fV(s.vr)}.`, _t('It then conducts both ways and fails.'), _t('Use a 1N4007, which can take 1000 V.'), u, s.vr, 'V');
     }
     else if (p.type === 'rail') {
-      const i = Math.max(0, ...o.holes.map(e => Math.abs(e.I[0]))); if (p.kind === 'Breadboard' && i > 1.02) add(i > 3 ? 'fire' : 'risk', p, 'I', i > 3 ? _t`${nm} melts` : _t`${nm} cannot handle the current for long`, _t`${fA(i)} flows through one hole in the breadboard. Count on about 1 A at most.`, _t('The springs in the holes make poor contact and heat up. The plastic around them melts before the wire does.'), _t('Route the motor current outside the breadboard, with a screw terminal or solder.'), i, 1, 'A');
+      const i = Math.max(0, ...o.holes.map(e => Math.abs(e.I[0]))); if (p.kind === 'Breadboard') use(p, _t('current in one hole'), i, 1, 'A'); if (p.kind === 'Breadboard' && i > 1.02) add(i > 3 ? 'fire' : 'risk', p, 'I', i > 3 ? _t`${nm} melts` : _t`${nm} cannot handle the current for long`, _t`${fA(i)} flows through one hole in the breadboard. Count on about 1 A at most.`, _t('The springs in the holes make poor contact and heat up. The plastic around them melts before the wire does.'), _t('Route the motor current outside the breadboard, with a screw terminal or solder.'), i, 1, 'A');
     }
     else if (p.type === 'led') ledCheck(p, o.e, 'A', 'K', LEDS[p.color], nm, 'on');
     else if (p.type === 'rgb') { for (const x of 'RGB') if (C.used(id + x)) ledCheck(p, o[x], x, 'K', x === 'R' ? 1.95 : 3, `${nm} (${{ R: _t('red'), G: _t('green'), B: _t('blue') }[x]})`, 'on'); }
@@ -484,7 +493,7 @@ function diagnose(C, add, works, boot) {
       if (C.used(id + 'V0') && C.used(id + 'VSS') && V(id + 'V0', id + 'VSS') > 1.6 && C.used(id + 'VDD')) add('fail', p, 'v0', _t`The text on ${nm} is not visible`, _t`The contrast pin V0 has ${fV(V(id + 'V0', id + 'VSS'))}. It usually needs 0.3–1 V.`, _t('V0 sets how dark the characters are. Too much voltage gives a blank screen.'), _t('Connect V0 to the middle of a 10 kΩ potentiometer between 5V and GND, and turn it until the text shows.'));
     }
     else if (['button', 'switch', 'tilt', 'microswitch'].includes(p.type)) {
-      const i = Math.max(Math.abs(o.e.I[0]), o.b ? Math.abs(o.b.I[0]) : 0); if (i > 1e-7) works(p, 'on');
+      const i = Math.max(Math.abs(o.e.I[0]), o.b ? Math.abs(o.b.I[0]) : 0); if (i > 1e-7) works(p, 'on'); use(p, _t('current'), i, t.imax, 'A');
       if (i > t.imax * 1.02) add(i > 10 * t.imax ? 'burn' : 'risk', p, 'I', _t`${nm} cannot handle the current`, _t`${fA(i)} flows through the contact. It is made for ${fA(t.imax)}.`, _t('The small contacts burn, get stuck closed or heat up.'), p.type === 'button' || p.type === 'tilt' ? _t('Let the button only signal the Arduino, and switch the load with a MOSFET or a relay.') : _t('Use a switch with a higher current rating.'), i, t.imax, 'A');
     }
     else if (p.type === 'tmp36') { if (power(p, '+', '-', 2.7, 5.5, 7, nm)) works(p, 'on'); }
@@ -497,22 +506,24 @@ function diagnose(C, add, works, boot) {
     else if (p.type === 'servo') { if (power(p, '5V', 'GND', 4.5, 6, 7.2, nm)) works(p, 'on'); if (C.used(id + 'Signal') && C.used(id + 'GND') && V(id + 'Signal', id + 'GND') > 7) add('burn', p, 'sig', _t`The signal pin of ${nm} gets too much voltage`, fV(V(id + 'Signal', id + 'GND')), _t('The signal should be 3–5 V.'), _t('Connect Signal to a pin on the board.')); }
     else if (p.type === 'motor') {
       const s = o.spec, u = Math.abs(V(id + '+', id + '-')), i = Math.abs(o.e.I[0]);
-      if (u >= s.min && i > 0.8 * s.i0) works(p, 'on'); else if (u > 0.3) works(p, 'weak');
+      if (u >= s.min && i > 0.8 * s.i0) works(p, 'on'); else if (u > 0.3) works(p, 'weak'); use(p, _t('voltage'), u, s.max, 'V');
       if (u > s.dead) add('burn', p, 'V', _t`${nm} burns up`, _t`It gets ${fV(u)} and is made for ${fV(s.V)} at most.`, _t('The current gets so high that the enamel on the copper wire melts. If the motor stalls, it takes seconds.'), _t`Lower the voltage to ${fV(s.V)} or less.`, u, s.max, 'V');
       else if (u > s.max) add('risk', p, 'V', _t`${nm} gets too much voltage`, _t`It gets ${fV(u)} and is made for ${fV(s.V)} at most.`, _t('It runs fast but gets hot, and the brushes wear quickly.'), _t`Lower the voltage, or limit PWM to ${Math.round(s.V / u * 100)}% at most.`, u, s.V, 'V');
     }
     else if (p.type === 'custom') { if (power(p, '+', '-', +p.Vmin, +p.Vmax, p.Vmax * 1.25, nm)) works(p, 'on'); }
     else if (p.type === 'fet') {
-      const s = o.spec, i = o.e.I[0], ds = V(id + 'D', id + 'S'), gs = V(id + 'G', id + 'S'), P = Math.abs(i * ds) + Math.abs(o.b.I[0] * ds), Tj = TA + 62 * P; if (i > 0.0005) works(p, 'on');
+      const s = o.spec, i = o.e.I[0], ds = V(id + 'D', id + 'S'), gs = V(id + 'G', id + 'S'), P = Math.abs(i * ds) + Math.abs(o.b.I[0] * ds), Tj = TA + 62 * P; if (i > 0.0005) works(p, 'on'); use(p, _t('heat'), Tj, s.tj, '°C');
       if (Math.abs(gs) > s.vgs) add('burn', p, 'gs', _t`The gate of ${nm} breaks down`, _t`${fV(gs)} between gate and source. ${p.kind} can take ${fV(s.vgs)}.`, _t('The insulation in the gate is thinner than a hair and fails instantly.'), _t('Drive the gate with 5 V from the board.'), Math.abs(gs), s.vgs, 'V');
       if (Tj > s.tj) add(P > 8 ? 'fire' : 'burn', p, 'T', _t`${nm} (${p.kind}) overheats`, _t`${fW(P)} of heat in it, which means ${fT(Tj)} without a heatsink. It can take ${s.tj} °C.`, !s.logic && gs < 8 && gs > 2 ? _t`${p.kind} needs about 10 V on the gate to open fully. At ${fV(gs)} it sits half open and becomes a heating element.` : _t('Current times voltage drop becomes heat.'), !s.logic ? _t('Switch to an IRLZ44N, which opens fully at 5 V.') + haveFet() : _t('Reduce the current, check that the gate gets 5 V and add a heatsink.'), Tj, s.tj, '°C');
       else if (Tj > 80) add('risk', p, 'T', _t`${nm} (${p.kind}) gets hot`, _t`${fW(P)} of heat gives ${fT(Tj)} without a heatsink.`, !s.logic && gs < 8 ? _t`${p.kind} does not open fully at ${fV(gs)}.` : _t('It is hot enough to burn you, and PLA nearby softens at 60 °C.'), !s.logic ? _t('Switch to an IRLZ44N.') + haveFet() : _t('Add a heatsink.'), Tj, 80, '°C');
       else if (!s.logic && gs > 2.5 && gs < 8 && ds > 0.7) add('fail', p, 'half', _t`${nm} (${p.kind}) does not open fully`, _t`With ${fV(gs)} on the gate, ${fV(ds)} is lost across it.`, _t`${p.kind} is not logic level: it needs about 10 V on the gate. Calculated for a weak specimen.`, _t('Switch to an IRLZ44N.') + haveFet());
+      else if (i > 0.005 && gs > 1 && gs < s.von * 0.97) add(i > 2 ? 'risk' : 'tip', p, 'drive', _t`${nm} (${p.kind}) gets a low gate voltage`, _t`${fV(gs)} on the gate. The datasheet only promises that it opens properly from ${fV(s.von)}.`, _t('It often works with small loads, but a weak specimen can get hot.'), s.logic ? _t('Drive the gate with 5 V, or use a MOSFET made for 2.5 V on the gate, for example an AO3400A (tiny, surface-mounted).') : _t('Switch to an IRLZ44N, which opens fully at 5 V.') + haveFet());
+      if (i > s.id) add('burn', p, 'id', _t`${nm} (${p.kind}) cannot handle the current`, _t`${fA(i)} flows through it. The limit is ${fA(s.id)}, even with a perfect heatsink.`, _t('The circuit inside burns through.'), _t('Reduce the current or pick a larger MOSFET.'), i, s.id, 'A');
       if (ds > s.vds) add('burn', p, 'ds', _t`${nm} gets too much voltage`, fV(ds), _t`It can take ${fV(s.vds)}.`, _t('Pick another type.'), ds, s.vds, 'V');
       if (o.b.I[0] > 0.02) add('risk', p, 'rev', _t`${nm} is mounted backwards`, _t`${fA(o.b.I[0])} flows through the built-in diode.`, _t('A MOSFET always conducts from source to drain, even when it is off. The load can then not be switched off.'), _t('Swap D and S: S goes to GND, D to the load\'s minus.'));
     }
     else if (p.type === 'npn') {
-      const [ic, ib] = o.e.I, ce = V(id + 'C', id + 'E'), P = Math.abs(ic * ce) + Math.abs(ib * V(id + 'B', id + 'E')), Tj = TA + 200 * P; if (ic > 0.0005) works(p, 'on');
+      const [ic, ib] = o.e.I, ce = V(id + 'C', id + 'E'), P = Math.abs(ic * ce) + Math.abs(ib * V(id + 'B', id + 'E')), Tj = TA + 200 * P; if (ic > 0.0005) works(p, 'on'); use(p, _t('current'), ic, 0.6, 'A'); use(p, _t('heat'), Tj, 150, '°C');
       if (ib > 0.05) add('burn', p, 'ib', _t`The base of ${nm} gets too much current`, _t`${fA(ib)} into the base.`, _t('Base to emitter is a diode. Without a resistor nothing limits the current, so both the transistor and the pin can fail.'), _t('Put 1 kΩ between the pin and the base.'), ib, 0.05, 'A');
       if (ic > 0.6) add('burn', p, 'ic', _t`${nm} cannot handle the current`, _t`${fA(ic)} through it. The limit is 600 mA.`, _t('The circuit inside burns through.'), _t('Use an IRLZ44N for larger loads.'), ic, 0.6, 'A');
       else if (Tj > 150) add('burn', p, 'T', _t`${nm} overheats`, _t`${fW(P)} gives ${fT(Tj)}. It can take 150 °C.`, ce > 0.5 ? _t('It is not fully on: the base current is too small for the load.') : _t('Too much current.'), _t('Use an IRLZ44N, or lower the base resistor to 470 Ω–1 kΩ.'), Tj, 150, '°C');
@@ -524,24 +535,25 @@ function diagnose(C, add, works, boot) {
       const okS = power(p, vs, g, L298 ? 5 : 4.5, L298 ? 35 : 36, L298 ? 46 : 36.5, nm);
       if (!L298) power(p, 'VCC1', g, 4.5, 5.5, 7.5, _t('The logic in ') + nm); else if (C.used(id + '5V') && !p.reg) power(p, '5V', g, 4.5, 5.5, 7, _t('The logic in ') + nm);
       if (okS && !st.on) add('fail', p, 'log', _t`The logic in ${nm} has no power`, _t`${L298 ? '5V' : 'VCC1'} has ${fV(V(id + (L298 ? '5V' : 'VCC1'), id + g))} and needs 5 V.`, L298 ? _t('Without the 5 V jumper the 5V terminal must be powered externally. With the jumper, the 12V terminal needs at least 7 V.') : _t('VCC1 powers the logic, VCC2 powers the motors. Both are needed.'), L298 ? _t('Feed at least 7 V to the 12V terminal with the jumper on, or remove the jumper and feed the 5V terminal from the Arduino\'s 5V.') : _t('Connect VCC1 to 5V.'));
-      for (const k in o.o) { const q = o.o[k], i = Math.max(Math.abs(q.hi.I[0]), Math.abs(q.lo.I[0])); for (const e of [q.hi, q.lo]) P += Math.abs(e.I[0] * (v[e.n[0]] - v[e.n[1]])); if (i > 0.005) works(p, 'on'); if (i > s.max * 1.02) add('burn', p, 'I' + k, _t`${nm} cannot handle the motor current`, _t`${fA(i)} on ${k}. It can take ${fA(s.max)} per channel.`, _t('A motor draws the most when it starts or stalls.'), L298 ? _t('Use a stronger driver, for example a BTS7960.') : _t('Use an L298N or one MOSFET per motor.'), i, s.max, 'A'); }
-      if (o.reg) P += Math.abs(o.reg.I[0]) * (V(id + vs, id + '5V')); const Tj = TA + s.th * P;
+      for (const k in o.o) { const q = o.o[k], i = Math.max(Math.abs(q.hi.I[0]), Math.abs(q.lo.I[0])); for (const e of [q.hi, q.lo]) P += Math.abs(e.I[0] * (v[e.n[0]] - v[e.n[1]])); if (i > 0.005) works(p, 'on'); use(p, _t`current on ${k}`, i, s.max, 'A'); if (i > s.max * 1.02) add('burn', p, 'I' + k, _t`${nm} cannot handle the motor current`, _t`${fA(i)} on ${k}. It can take ${fA(s.max)} per channel.`, _t('A motor draws the most when it starts or stalls.'), L298 ? _t('Use a stronger driver, for example a BTS7960.') : _t('Use an L298N or one MOSFET per motor.'), i, s.max, 'A'); }
+      if (o.reg) P += Math.abs(o.reg.I[0]) * (V(id + vs, id + '5V')); const Tj = TA + s.th * P; use(p, _t('heat'), Tj, s.tj, '°C');
       if (Tj > s.tj) add('burn', p, 'T', _t`${nm} overheats`, _t`${fW(P)} of heat gives ${fT(Tj)} inside.`, _t('This old driver loses about 2 V, and all of it becomes heat.'), _t('Run less current or use a modern driver (TB6612FNG, DRV8833).'), Tj, s.tj, '°C'); else if (Tj > 85) add('risk', p, 'T', _t`${nm} gets hot`, _t`${fW(P)} of heat gives ${fT(Tj)} inside.`, _t('It loses about 2 V, and all of it becomes heat.'), _t('Give it air, and keep it away from PLA.'), Tj, 85, '°C');
       if (L298 && p.reg) { const x = V(id + '12V', id + 'GND'); if (x > 12.6) add('risk', p, 'reg', _t`Remove the 5 V jumper on ${nm}`, _t`The supply is ${fV(x)}. With the jumper on, the limit is 12 V.`, _t('The small regulator on the module gets too hot.'), _t('Remove the jumper and feed the 5V terminal from the Arduino.'), x, 12, 'V'); if (C.members(id + '5V').some(([q, k]) => k === '5V' && T[q.type].board)) add('risk', p, 'double', _t`Two 5 V sources are tied together`, _t`${nm} has its jumper on and outputs 5 V on its 5V terminal, which is connected to the board's 5V.`, _t('Two regulators fighting can push current backwards into each other, especially with USB plugged in.'), _t('Remove the jumper if the board should power the module, or remove the wire.')); }
     }
     else if (p.type === 'relay') {
-      if (power(p, 'VCC', 'GND', 4.5, 5.5, 6.5, nm)) works(p, 'on'); const i = Math.max(Math.abs(o.a.I[0]), Math.abs(o.b.I[0]));
+      if (power(p, 'VCC', 'GND', 4.5, 5.5, 6.5, nm)) works(p, 'on'); const i = Math.max(Math.abs(o.a.I[0]), Math.abs(o.b.I[0])); use(p, _t('contact current'), i, 10, 'A');
       if (i > 10) add('fire', p, 'I', _t`The contact in ${nm} welds shut`, fA(i), _t('The relay is rated 10 A.'), _t('Reduce the current.'), i, 10, 'A');
       if (C.used(id + 'IN') && C.used(id + 'VCC') && p.trig === 'LOW' && V(id + 'IN', id + 'GND') > 2.6 && o.d.I[0] > 0.0001) add('fail', p, 'esp', _t`${nm} may not switch off`, _t`The pin is HIGH but only gives ${fV(V(id + 'IN', id + 'GND'))}. The module is powered with ${fV(V(id + 'VCC', id + 'GND'))}.`, _t('A little current still flows through the input, so the relay may stay on.'), _t('Use a module for 3.3 V logic, or drive IN through a transistor.'));
     }
-    else if (p.type === 'opto') { ledCheck(p, o.d, 'A', 'K', 1.2, _t`The LED in ${nm}`, 'on'); const i = o.e.I[0]; if (i > 0.05) add('burn', p, 'I', _t`The output of ${nm} cannot handle the current`, fA(i), _t('It can take 50 mA.'), _t('Let it drive a MOSFET.'), i, 0.05, 'A'); }
+    else if (p.type === 'opto') { ledCheck(p, o.d, 'A', 'K', 1.2, _t`The LED in ${nm}`, 'on'); const i = o.e.I[0]; use(p, _t('output current'), i, 0.05, 'A'); if (i > 0.05) add('burn', p, 'I', _t`The output of ${nm} cannot handle the current`, fA(i), _t('It can take 50 mA.'), _t('Let it drive a MOSFET.'), i, 0.05, 'A'); }
     else if (p.type === 'buck') {
-      const i = -o.out.I[0], ui = V(id + 'IN+', id + 'IN-'), uo = V(id + 'OUT+', id + 'OUT-'); if (power(p, 'IN+', 'IN-', 4, 35, 40, nm)) { if (uo > 0.9 * p.V) works(p, 'on'); else if (i < 2.9) add('fail', p, 'low', _t`${nm} gets too little input voltage`, _t`In: ${fV(ui)}, out: ${fV(uo)}.`, _t('A step-down can only lower the voltage, and needs about 1.5 V more in than out.'), _t`Feed it at least ${fV(+p.V + 1.5)}.`); }
-      if (i > 3) add('burn', p, 'I', _t`${nm} is overloaded`, _t`The load wants more than 3 A.`, _t('The module can take 3 A peaks and about 2 A continuously.'), _t('Reduce the load or pick a larger module.'), i, 3, 'A'); else if (i > 2) add('risk', p, 'I', _t`${nm} gets hot`, `${fA(i)} ut.`, _t('Without a heatsink the module can take about 2 A continuously.'), _t('Add a heatsink or reduce the load.'), i, 2, 'A');
+      const i = -o.out.I[0], ui = V(id + 'IN+', id + 'IN-'), uo = V(id + 'OUT+', id + 'OUT-'); use(p, _t('current'), i, 2, 'A'); if (power(p, 'IN+', 'IN-', 4, 35, 40, nm)) { if (uo > 0.9 * p.V) works(p, 'on'); else if (i < 2.9) add('fail', p, 'low', _t`${nm} gets too little input voltage`, _t`In: ${fV(ui)}, out: ${fV(uo)}.`, _t('A step-down can only lower the voltage, and needs about 1.5 V more in than out.'), _t`Feed it at least ${fV(+p.V + 1.5)}.`); }
+      if (i > 3) add('burn', p, 'I', _t`${nm} is overloaded`, _t`The load wants more than 3 A.`, _t('The module can take 3 A peaks and about 2 A continuously.'), _t('Reduce the load or pick a larger module.'), i, 3, 'A'); else if (i > 2) add('risk', p, 'I', _t`${nm} gets hot`, _t`It delivers ${fA(i)}.`, _t('Without a heatsink the module can take about 2 A continuously.'), _t('Add a heatsink or reduce the load.'), i, 2, 'A');
       if (C.used(id + 'OUT+') && uo > +p.V + 0.4) add('risk', p, 'back', _t`${nm} is being back-fed`, _t`The output has ${fV(uo)} from another source.`, _t('The module can be damaged.'), _t('Use one source per plus line.'));
     }
-    else if (p.type === 'v7805') { const P = Math.max(0, o.reg.I[0] * V(id + 'IN', id + 'OUT')), Tj = TA + 62 * P; if (power(p, 'IN', 'GND', 7, 25, 35, nm)) works(p, 'on'); if (Tj > 125) add('burn', p, 'T', _t`${nm} overheats`, _t`${fW(P)} of heat gives ${fT(Tj)} without a heatsink.`, _t('The regulator lowers the voltage by burning off the difference.'), _t('Use a step-down (LM2596), which barely gets warm.'), Tj, 125, '°C'); else if (Tj > 75) add('risk', p, 'T', _t`${nm} gets hot`, _t`${fW(P)} of heat gives ${fT(Tj)}.`, _t('It burns off the difference between input and output.'), _t('Add a heatsink or use a step-down.'), Tj, 75, '°C'); }
-    else if (p.type === 'fuse') { if (Math.abs(o.e.I[0]) > 1e-6) works(p, 'on'); if (st.blown) { works(p, 'on'); add('risk', p, 'blown', _t`${nm} (${fA(+p.A)}) blows`, _t`The current tried to reach ${fA(st.blown)}, so the fuse broke the circuit.`, _t('The fuse did its job: without it something else would have burned. But the fault is still there.'), _t('Find out why the current got so high before replacing the fuse. Never fit a larger one to "fix" it.'), st.blown, +p.A, 'A'); } }
+    else if (p.type === 'v7805') { const P = Math.max(0, o.reg.I[0] * V(id + 'IN', id + 'OUT')), Tj = TA + 65 * P; if (power(p, 'IN', 'GND', 7, 25, 35, nm)) works(p, 'on'); use(p, _t('heat'), Tj, 125, '°C'); if (Tj > 125) add('burn', p, 'T', _t`${nm} overheats`, _t`${fW(P)} of heat gives ${fT(Tj)} without a heatsink.`, _t('The regulator lowers the voltage by burning off the difference.'), _t('Use a step-down (LM2596), which barely gets warm.'), Tj, 125, '°C'); else if (Tj > 75) add('risk', p, 'T', _t`${nm} gets hot`, _t`${fW(P)} of heat gives ${fT(Tj)}.`, _t('It burns off the difference between input and output.'), _t('Add a heatsink or use a step-down.'), Tj, 75, '°C'); }
+    else if (p.type === 'fuse') { const i = Math.abs(o.e.I[0]); if (i > 1e-6) works(p, 'on'); if (!st.blown) use(p, _t('current'), i, +p.A, 'A');
+      if (!st.blown && i > p.A * (C.x.stall ? 1.5 : 1.02)) add('risk', p, 'over', _t`${nm} (${fA(+p.A)}) is overloaded but does not blow right away`, i > p.A * 2.1 ? _t`${fA(i)} flows through it. It can take up to 30 minutes before it blows.` : _t`${fA(i)} flows through it. It can hold for an hour or more.`, _t('A fuse is slow near its rating. Until it blows, everything behind it gets the full current.'), _t('Find out why the current is so high. If it is meant to be, the fuse, the wires and the power source must all be rated for it.'), i, +p.A, 'A'); if (st.blown) { works(p, 'on'); add('risk', p, 'blown', _t`${nm} (${fA(+p.A)}) blows`, _t`The current tried to reach ${fA(st.blown)}, so the fuse broke the circuit.`, _t('The fuse did its job: without it something else would have burned. But the fault is still there.'), _t('Find out why the current got so high before replacing the fuse. Never fit a larger one to "fix" it.'), st.blown, +p.A, 'A'); } }
 
     // Coils: what happens when the current is cut?
     if (t.ind && (p.type !== 'custom' || p.coil) && Math.abs(o.e.I[0]) > 0.01) {
@@ -552,7 +564,7 @@ function diagnose(C, add, works, boot) {
   }
 }
 
-function boardCheck(C, p, o, st, add, works, boot) {
+function boardCheck(C, p, o, st, add, works, boot, use) {
   const B = o.B, v = C.net.v, nm = label(p), g = v[o.g], L = v[o.L] - g, v5 = v[o.v5] - g, v3 = v[o.v3] - g, esp = B.L < 4, id = p.id + '.', usbOn = !o.usb.off; let src = 0, snk = 0;
   const anyGnd = B.gnds.some(x => C.used(id + x)) || C.used(id + 'J-');
   if (st.alive && L > (esp ? 3 : 4.5)) works(p, 'on');
@@ -566,20 +578,20 @@ function boardCheck(C, p, o, st, add, works, boot) {
     if (vin > 20) add('burn', p, 'vin', _t`Too much voltage on VIN on ${nm}`, _t`${fV(vin)}. The absolute maximum is 20 V.`, _t('The regulator breaks down and passes the full voltage to the processor.'), _t('Use 7–12 V.'), vin, 20, 'V'); else if (vin > 12.6) add('risk', p, 'vin', _t`High voltage on VIN on ${nm}`, _t`${fV(vin)}. The recommended range is 7–12 V.`, _t('The regulator burns off everything above 5 V and gets hot.'), _t('Use 7–9 V.'), vin, 12, 'V');
     else if (vin > 1 && vin < 6.3 && !usbOn && L < 4.6) add('fail', p, 'vinlow', _t`VIN on ${nm} is too low`, _t`${fV(vin)} in only gives ${fV(v5)} on 5V.`, _t('The regulator needs at least about 7 V in to give 5 V.'), _t('If you have 5 V, connect it to the 5V pin. Otherwise feed VIN with 7–12 V.'), vin, 7, 'V');
   }
-  const Ir = o.reg.I[0], Pr = Math.max(0, Ir * (v[o.reg.n[0]] - v[o.reg.n[1]])), Tj = TA + B.th * Pr;
+  const Ir = o.reg.I[0], Pr = Math.max(0, Ir * (v[o.reg.n[0]] - v[o.reg.n[1]])), Tj = TA + B.th * Pr; use(p, _t('heat in the regulator'), Tj, 125, '°C');
   if (Tj > 125) add(Tj > 150 ? 'burn' : 'risk', p, 'regT', _t`The regulator on ${nm} overheats`, _t`It burns off ${fW(Pr)} (${fV(v[o.reg.n[0]] - v[o.reg.n[1]])} × ${fA(Ir)}), which means ${fT(Tj)}. It shuts down at about 150 °C.`, _t`The small regulator lowers the voltage to ${esp ? _t('3.3') : '5'} V by turning the rest into heat. It is made for small stuff, not motors.`, _t('Power the hungry parts directly from their own 5 V source. Share only GND with the board.'), Tj, 125, '°C');
   else if (Tj > 85) add('risk', p, 'regT', _t`The regulator on ${nm} gets hot`, _t`${fW(Pr)} of heat gives ${fT(Tj)}.`, _t('It lowers the voltage by turning the rest into heat.'), _t('Reduce the load on 5V, or feed it closer to 7 V.'), Tj, 85, '°C');
   if (usbOn) {
-    const i = -o.usb.I[0]; if (i > 0.5) { const tr = i > 1.4 ? C.trace(o.usb) : { ids: [], text: '' }; add(i > 1.4 ? 'burn' : 'risk', p, 'usb', i > 1.4 ? _t`Short circuit on 5V on ${nm}` : _t`USB is not enough for ${nm}`, i > 1.4 ? _t`USB is forced above ${fA(1.4)}. ${tr.text}` : _t`The circuit draws ${fA(i)} from USB. The port and the board's fuse are made for 500 mA.`, i > 1.4 ? _t('The fuse on a genuine board trips after a second or so. Cheap copies may lack it, and then the board or the computer\'s port can be damaged.') : _t('The voltage drops and the board restarts, or the fuse trips. This is the most common reason that "the servo acts weird".'), i > 1.4 ? _t('Break the highlighted path before you plug in USB.') : _t('Give motors, servos and LED strips their own 5 V source. Share only GND with the board.'), i, 0.5, 'A', tr.ids); }
+    const i = -o.usb.I[0]; use(p, _t('current from USB'), i, 0.5, 'A'); if (i > 0.5) { const tr = i > 1.4 ? C.trace(o.usb) : { ids: [], text: '' }; add(i > 1.4 ? 'burn' : 'risk', p, 'usb', i > 1.4 ? _t`Short circuit on 5V on ${nm}` : _t`USB is not enough for ${nm}`, i > 1.4 ? _t`USB is forced above ${fA(1.4)}. ${tr.text}` : _t`The circuit draws ${fA(i)} from USB. The port and the board's fuse are made for 500 mA.`, i > 1.4 ? _t('The fuse on a genuine board trips after a second or so. Cheap copies may lack it, and then the board or the computer\'s port can be damaged.') : _t('The voltage drops and the board restarts, or the fuse trips. This is the most common reason that "the servo acts weird".'), i > 1.4 ? _t('Break the highlighted path before you plug in USB.') : _t('Give motors, servos and LED strips their own 5 V source. Share only GND with the board.'), i, 0.5, 'A', tr.ids); }
     if (i < -0.02) add('risk', p, 'back', _t`Current is pushed back into the computer's USB`, _t`${fA(-i)} flows from your 5 V source through ${nm} to the USB port.`, _t('The board\'s 5V pin is connected to USB when nothing is on VIN. If the voltages differ slightly, they fight.'), _t('Put a 1N5819 between your 5 V source and the 5V pin, with the ring towards the board. Or unplug the 5V wire when USB is connected.'), -i, 0.02, 'A');
   }
-  if (o.p3) { const i = o.p3.I[0]; if (i > B.v3) add(i > (esp ? 0.7 : 0.15) ? 'burn' : 'risk', p, '3v3', _t`Too much current from 3V3 on ${nm}`, _t`${fA(i)}. The pin can deliver about ${fA(B.v3)}.`, _t('The small 3.3 V regulator gets too hot and the voltage drops.'), _t('Use a separate 3.3 V regulator for that load.'), i, B.v3, 'A'); }
+  if (o.p3) { const i = o.p3.I[0]; use(p, _t('current from 3V3'), i, B.v3, 'A'); if (i > B.v3) add(i > (esp ? 0.7 : 0.15) ? 'burn' : 'risk', p, '3v3', _t`Too much current from 3V3 on ${nm}`, _t`${fA(i)}. The pin can deliver about ${fA(B.v3)}.`, _t('The small 3.3 V regulator gets too hot and the voltage drops.'), _t('Use a separate 3.3 V regulator for that load.'), i, B.v3, 'A'); }
   if (!st.alive && !boot && (anyGnd || C.used(id + '5V') || C.used(id + 'VIN'))) add('fail', p, 'dead', _t`${nm} gets no power`, usbOn ? _t`The supply is pulled down to ${fV(L)}.` : _t('USB is not plugged in and no other source powers the board.'), _t('The board is off, so no pins do anything.'), usbOn ? _t('Look for what is shorting 5V.') : _t('Plug in USB, or feed VIN (7–12 V) or 5V (exactly 5 V).'));
   for (const k in o.pins) {
     const q = o.pins[k], i = q.hi.I[0] - q.lo.I[0], d = q.d, u = v[q.n] - g, ic = q.up.I[0], id2 = q.dn.I[0], n = pinName(k), t = p.id + '.' + k;
     if (d === 1) src += Math.max(0, i); if (d === 0) snk += Math.max(0, -i);
     if (d === 1 || d === 0) {
-      const a = Math.abs(i), high = d === 1; if (a > 0.0001) works({ id: t }, 'on');
+      const a = Math.abs(i), high = d === 1; use(p, _t`current on ${n}`, a, B.rec, 'A'); if (a > 0.0001) works({ id: t }, 'on');
       if (a > B.pin) { const near = C.members(t).map(([x]) => x).filter(x => x !== p), mot = near.find(x => ['motor', 'custom', 'servo'].includes(x.type)), other = C.members(t).find(([x, y]) => y !== k && T[x.type].board && T[x.type].board.io.includes(y));
         add('burn', p, 'pin' + k, _t`${n} on ${nm} burns out`, _t`The pin is ${high ? 'HIGH' : 'LOW'} and ${high ? _t('sources') : _t('sinks')} ${fA(a)}. It can take ${fA(B.pin)} at most, and 20 mA is comfortable.`, mot ? _t`${label(mot)} draws far more than a pin can deliver. A pin is for signals, not for driving things.` : other ? _t`${n} and ${pinName(other[1])} are connected but want different things: one is HIGH and the other LOW.` : _t('There is too little resistance in the path, so the current gets too high. The transistor inside the processor melts, and sometimes the whole board dies.'), mot ? _t('Drive it with a MOSFET (IRLZ44N) and its own power source.') : other ? _t`Remove the connection, or set one of them to INPUT.` : _t`Put a resistor in series, at least ${fR(B.L < 4 ? 220 : 220)}.`, a, B.pin, 'A'); }
       else if (a > B.rec * 1.05) add('risk', p, 'pin' + k, _t`${n} on ${nm} is under heavy load`, _t`${fA(a)}. The recommended maximum is 20 mA, and 40 mA is where it breaks.`, _t('It works but wears on the pin.'), _t('Increase the resistance, or use a transistor.'), a, B.rec, 'A');
@@ -590,7 +602,7 @@ function boardCheck(C, p, o, st, add, works, boot) {
     const m = (p.pins || {})[k] || 'in';
     if (!boot && st.alive && (m === 'in' || (m.m || m) === 'in') && d === null) { const z = C.net.z(q.n, o.g); if (z > 2e6) add('risk', p, 'float' + k, _t`${n} on ${nm} is floating`, _t('The pin is INPUT but nothing sets its voltage right now.'), _t('An input connected to nothing reads HIGH and LOW at random, so the button seems to press itself.'), B.noOut && B.noOut.includes(k) ? _t('Put 10 kΩ between the pin and GND.') : _t('Choose INPUT_PULLUP on the pin if the button goes to GND, or put 10 kΩ between the pin and GND.')); }
   }
-  for (const [a, w] of [[src, _t('sources')], [snk, _t('sinks')]]) if (a > B.tot) add('burn', p, 'tot', _t`The processor on ${nm} overheats`, _t`Together the pins ${w} ${fA(a)}. The limit is ${fA(B.tot)}.`, _t('Each pin may be fine on its own, but all the current goes through the same thin wires in the chip.'), _t('Use transistors for the loads, or larger resistors.'), a, B.tot, 'A'); else if (a > 0.75 * B.tot) add('risk', p, 'tot', _t`The pins on ${nm} are under heavy combined load`, _t`${fA(a)} of ${fA(B.tot)}.`, _t('All the current goes through the same wires in the chip.'), _t('Move some loads to transistors.'), a, B.tot, 'A');
+  for (const [a, w] of [[src, _t('sources')], [snk, _t('sinks')]]) if (use(p, _t('all pins together'), a, B.tot, 'A'), true) if (a > B.tot) add('burn', p, 'tot', _t`The processor on ${nm} overheats`, _t`Together the pins ${w} ${fA(a)}. The limit is ${fA(B.tot)}.`, _t('Each pin may be fine on its own, but all the current goes through the same thin wires in the chip.'), _t('Use transistors for the loads, or larger resistors.'), a, B.tot, 'A'); else if (a > 0.75 * B.tot) add('risk', p, 'tot', _t`The pins on ${nm} are under heavy combined load`, _t`${fA(a)} of ${fA(B.tot)}.`, _t('All the current goes through the same wires in the chip.'), _t('Move some loads to transistors.'), a, B.tot, 'A');
 }
 
 /* ---------- Checks that do not depend on current ---------- */
@@ -613,7 +625,7 @@ function structure(C, add) {
     }
     if (p.type === 'capacitor' && CAPS[p.kind].C >= 1e-5) for (const x of '+-') { const m = C.members(id + x).find(([q, k]) => T[q.type].board && T[q.type].board.io.includes(k) && isOut(mode(q, k).m)); if (m) add('risk', p, 'surge', _t`${nm} is directly on ${pinName(m[1])}`, _t('An empty capacitor is like a short circuit until it has charged.'), _t('Every time the pin changes it takes a surge far above 40 mA. Over time it fails.'), _t('Put at least 220 Ω between the pin and the capacitor, or move the capacitor to 5V and GND.')); }
     if (p.type === 'fet' || p.type === 'npn') { const a = C.members(id + (p.type === 'fet' ? 'G' : 'B')); if (!a.length) add('fail', p, 'control', _t`Nothing controls ${nm}`, _t`${p.type === 'fet' ? 'Gate (G)' : _t('The base (B)')} is not connected.`, _t('It is then off, or turns on at random.'), _t('Connect it to a pin on the board, through a resistor.')); }
-    if (t.src && t.terms.every(x => !C.used(id + x))) add('tip', p, _t('loose'), _t`${nm} is not connected`, '', '', _t('Run wires from plus and minus, or remove it.'));
+    if (t.src && t.terms.every(x => !C.used(id + x))) add('tip', p, 'loose', _t`${nm} is not connected`, '', '', _t('Run wires from plus and minus, or remove it.'));
     if (p.type === 'battery' && BATT[p.kind].li && C.used(id + '+') && !C.parts.some(q => q.type === 'fuse')) add('risk', p, 'lifuse', _t`${nm} has no fuse`, _t`${_t(p.kind)} can deliver tens of amps if something goes wrong.`, _t('Lithium is the most common cause of fire in hobby builds. The fuse is the difference between a dead wire and a fire.'), _t('Put a fuse right next to plus, and use a cell with a protection circuit or a BMS.'));
   }
 }
@@ -624,7 +636,8 @@ const drive = m => ({ high: 1, low: 0, sink: 0, pwm: 1, blink: 1, servo: 1, tone
 
 /* ---------- The full check: many states ---------- */
 function* check(d0) {
-  const C = new Circuit(d0), d = C.d, best = new Map(), did = {}, live = {}; let cur = null, bad = 0, N = 0;
+  const C = new Circuit(d0), d = C.d, best = new Map(), near = new Map(), did = {}, live = {}; let cur = null, bad = 0, N = 0;
+  const use = (p, what, val, lim, unit) => { const f = unit === '°C' ? (val - TA) / (lim - TA) : val / lim, o = near.get(p.id); if (f > 0.005 && !(o && o.f >= f)) near.set(p.id, { id: p.id, what, val, lim, unit, f, when: cur.text }); };
   const add = (sev, p, key, title, what, why, fix, val, lim, unit, ids) => { if (key === 'dead' && cur && !cur.now) return; const k = p.id + '|' + key, o = best.get(k); if (o && RANK[o.sev] >= RANK[sev]) return; best.set(k, { k, sev, id: p.id, title, what, why, fix, val, lim, unit, ids: ids || [], when: cur ? cur.text : '', now: !cur || cur.now }); };
   const works = (p, w) => { (did[p.id] ||= {})[w] = 1; if (!cur || cur.now) (live[p.id] ||= {})[w] = 1; };
   const boards = d.parts.filter(p => T[p.type].board && T[p.type].terms.some(x => C.used(p.id + '.' + x))), ext = d.parts.some(p => T[p.type].src && T[p.type].terms.some(x => C.used(p.id + '.' + x)));
@@ -642,11 +655,13 @@ function* check(d0) {
     if (t.ctl && t.terms.some(x => C.used(p.id + '.' + x))) for (const val of t.vals) if (val !== p[t.ctl]) ctl.push({ g: 'c' + p.id, f: x => { x.c[p.id] = val; }, up: val === true ? 1 : 0, t: val === true ? (p.type === 'switch' || p.type === 'tilt' ? _t`${nm} is on` : _t`${nm} is pressed`) : val === false ? (p.type === 'switch' || p.type === 'tilt' ? _t`${nm} is off` : _t`${nm} is released`) : p.type === 'pot' ? _t`${nm} is turned to ${val ? 'max' : _t('zero')}` : _t`there is ${val ? _t('bright light') : _t('darkness')} at ${nm}` });
   }
   const stall = d.parts.some(p => T[p.type].stalls && T[p.type].terms.some(x => C.used(p.id + '.' + x))) || boards.some(p => T[p.type].board.peak), mots = d.parts.some(p => T[p.type].stalls);
-  const run = (ix, st, boot) => {
+  const enter = (ix, st, boot) => { // sets up one state and describes it in cur
     const x = { pins: {}, c: {}, usb: {}, stall: st, warm: N > 0 }; for (const b in base.pins) x.pins[b] = { ...base.pins[b] }; for (const i of ix) ctl[i].f(x); if (boot) for (const b in x.pins) for (const k in x.pins[b]) x.pins[b][k] = null;
     const tx = ix.map(i => ctl[i].t); if (st) tx.push(mots ? _t('motors and servos start or stall') : _t('the ESP32 transmits over Wi-Fi')); if (boot) tx.unshift(_t('the board is starting and the code has not begun')); cur = { now: !tx.length, text: tx.length > 4 ? _t('several things are on at once') : tx.length > 1 ? tx.slice(0, -1).join(', ') + _t(' and ') + tx[tx.length - 1] : tx[0] || '' };
-    N++; if (!C.solve(x)) { bad++; return; } diagnose(C, add, works, boot);
+    for (const p of d.parts) if (p.type === 'fuse' && C.state) delete (C.state[p.id] || {}).blown; // every state starts with whole fuses
+    N++; return x;
   };
+  const run = (ix, st, boot) => { const x = enter(ix, st, boot); if (!C.solve(x)) { bad++; return; } diagnose(C, add, works, boot, use); };
   let full = false;
   if (active && d.wires.length) {
     const sts = stall ? [false, true] : [false], n = ctl.length, jobs = []; const clash = ix => { const s = new Set(); for (const i of ix) if (ctl[i].g) { if (s.has(ctl[i].g)) return true; s.add(ctl[i].g); } return false; };
@@ -657,7 +672,23 @@ function* check(d0) {
     if (boards.length) run([], false, true);
     // PWM lowers the average voltage to motors: accept it if the average is within the limit
     const px = { pins: {}, c: {}, usb: {} }; let anyP = false; for (const p of boards) { px.pins[p.id] = { ...base.pins[p.id] }; for (const k in px.pins[p.id]) { const m = mode(p, k); if (m.m === 'pwm') { px.pins[p.id][k] = { d: (m.v ?? 50) / 100 }; anyP = true; } } }
-    if (anyP) for (const p of d.parts) if (p.type === 'motor' && best.get(p.id + '|V')?.sev === 'risk' && C.run(px) && Math.abs(C.avg(p.id + '.+', p.id + '.-')) <= C.o[p.id].spec.max) best.delete(p.id + '|V');
+    if (anyP) for (const p of d.parts) if (p.type === 'motor' && best.get(p.id + '|V')?.sev === 'risk' && C.run(px) && Math.abs(C.avg(p.id + '.+', p.id + '.-')) <= C.o[p.id].spec.max) { best.delete(p.id + '|V'); const u = Math.abs(C.avg(p.id + '.+', p.id + '.-')), m = C.o[p.id].spec.max; near.set(p.id, { id: p.id, what: _t('average voltage'), val: u, lim: m, unit: 'V', f: u / m, when: '' }); }
+    // Batteries run down: find the voltage where something first stops working
+    if (!bad && ![...best.values()].some(i => RANK[i.sev] >= 4)) for (const b of d.parts) if (b.type === 'battery' && C.used(b.id + '.+') && C.used(b.id + '.-')) {
+      const s = BATT[b.kind], on = ctl.map((c, i) => c.up === 1 ? i : -1).filter(i => i >= 0), js = [[], ...ctl.map((c, i) => [i])]; if (on.length > 1 && !clash(on)) js.push(on); let known = null, was = 1;
+      for (const f of s.li ? [1, 0.93, 0.87, 0.8] : [1, 0.9, 0.82, 0.74, 0.66]) {
+        const hit = new Map(), note = (p, k, title, st) => { k = p.id + '|' + k; if (!hit.has(k)) hit.set(k, { title, text: cur.text }); };
+        for (const st of sts) for (const j of js) { const x = enter(j, st); x.low = { [b.id]: f }; if (!C.solve(x)) { note(b, 'solve', _t('the circuit can no longer be calculated')); continue; }
+          diagnose(C, (sev, p, key, title) => { if (RANK[sev] < 4 && /^(under|low|dead|vinlow|osc|log|half|drive|lvl.*)$/.test(key)) note(p, key, title); }, (p, w) => { if (w === 'weak' && !st) note(p, 'weak', _t`${label(p)} is too weak to turn`); }); }
+        if (!known) { known = hit; continue; }
+        const fresh = [...hit].filter(([k]) => !known.has(k) && !best.has(k)).map(e => e[1]); if (!fresh.length) { was = f; continue; }
+        const list = [...new Set(fresh.map(h => h.title))].slice(0, 3).join('. ') + '.', nm = label(b); cur = { now: false, text: fresh[0].text ? _t`${nm} has dropped to ${fV(s.E * f)} and ${fresh[0].text}` : _t`${nm} has dropped to ${fV(s.E * f)}` };
+        if (was === 1) add('risk', b, 'drained', _t`${nm} gives out early`, list, _t`A new one has about ${fV(s.E)}. The voltage falls as it drains, and it sags more under load.`, _t('Use a power source with more voltage to spare, or a step-down from a higher voltage.'));
+        else add('tip', b, 'drained', _t`${nm} works down to about ${fV(s.E * was)}`, list, _t`A new one has about ${fV(s.E)}. The voltage falls as it drains, and it sags more under load.`, _t('Change or charge it in time. Measure the voltage when things start to act up.'));
+        break;
+      }
+      yield { done: N, total: Math.max(N, total) };
+    }
     cur = null;
     if (!bad) for (const p of d.parts) {
       const w = did[p.id] || {}, nm = label(p), t = T[p.type], id = p.id + '.', on = t.terms.some(x => C.used(id + x)); if (!on || w.on || [...best.values()].some(b => b.id === p.id && b.sev !== 'tip')) continue;
@@ -671,7 +702,7 @@ function* check(d0) {
   for (const sev of ['fire', 'risk']) { const w = [...best.values()].filter(i => i.sev === sev && i.k.endsWith('|w')); if (w.length > 1) { const m = w.reduce((a, b) => (b.val / b.lim > a.val / a.lim ? b : a)); for (const i of w) if (i !== m) best.delete(i.k); m.ids = w.map(i => i.id); m.title = w.length + (sev === 'fire' ? _t(' wires get dangerously hot') : _t(' wires are too thin for the current')); m.what = m.what.replace(_t('through the wire'), _t('through the worst one')); } }
   const cause = i => /\|(short|usb|pol|charge|5v)$/.test(i.k) ? 1 : 0; // causes before consequences
   const issues = [...best.values()].sort((a, b) => RANK[b.sev] - RANK[a.sev] || (b.now - a.now) || cause(b) - cause(a));
-  return { issues, tested: N, full, bad, active, empty: !d.wires.length, live, verdict: bad ? 'unknown' : !d.wires.length || !active ? 'idle' : issues.some(i => RANK[i.sev] >= 4) ? 'danger' : issues.some(i => i.sev === 'risk') ? 'risk' : issues.some(i => i.sev === 'fail') ? 'fail' : 'ok' };
+  return { issues, near: [...near.values()].sort((a, b) => b.f - a.f), tested: N, full, bad, active, empty: !d.wires.length, live, verdict: bad ? 'unknown' : !d.wires.length || !active ? 'idle' : issues.some(i => RANK[i.sev] >= 4) ? 'danger' : issues.some(i => i.sev === 'risk') ? 'risk' : issues.some(i => i.sev === 'fail') ? 'fail' : 'ok' };
 }
 function checkAll(d) { const g = check(d); let r; do r = g.next(); while (!r.done); return r.value; }
 
