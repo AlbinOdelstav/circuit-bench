@@ -1,0 +1,20 @@
+name: Report a problem
+description: Something is wrong, for example a warning that is missing or incorrect
+title: "Problem: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Everything you write here is public. Please do not include personal details.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: circuit
+    attributes:
+      label: Your circuit
+      description: Open Circuits, click "Copy the circuit as text" and paste it here.
+      render: json

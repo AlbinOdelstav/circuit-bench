@@ -43,3 +43,7 @@ Click **Request a part** at the end of the parts list, or [fill in the form](htt
 ## Adding or changing text
 
 Write the English text in the code as `_t('text')`, or `` _t`text ${value}` `` when it contains values, and add the Swedish version to `sv.js`. The language test fails if a plain `_t('text')` is missing there.
+
+## License
+
+[MIT](LICENSE). The Barlow typeface in `fonts/` has its own license, the [SIL Open Font License](fonts/LICENSE.txt).
