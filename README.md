@@ -17,6 +17,8 @@ Download or clone the project and open `index.html` in a browser. Nothing needs 
 
 Choose the language at the top of the page. Your choice is remembered.
 
+Click **Code** to paste an Arduino sketch and see whether it uses the same pins as the circuit, or to get starter code written from the circuit. This is a comparison, not a compiler: it does not show whether the code compiles or does what you want. Pins it cannot work out are listed as unread.
+
 Click **My parts** to enter which parts you own. "Only what I have" then hides the rest, and the tips tell you when you already have the right part.
 
 Circuits and parts you save are stored in the browser, not in the project. Move a circuit by copying it as text under **Circuits**, and your parts under **My parts**.
@@ -30,6 +32,7 @@ Click **Request a part** at the end of the parts list, or [fill in the form](htt
 - `engine.js`: the calculation (circuit solver, limits, checks in many states). No DOM.
 - `examples.js`: ready-made circuits.
 - `draw.js`: appearance and pin positions.
+- `code.js`: reads Arduino code, compares it with the wiring, and writes starter code.
 - `app.js`: the interface.
 - `i18n.js`, `sv.js`: language support and the Swedish texts.
 - `fonts/`: the Barlow typeface (SIL Open Font License).

@@ -322,7 +322,7 @@ def('custom', { name: 'Custom part', cat: 'Motion', terms: ['+', '-'], need: ['+
 /* ---------- The circuit ---------- */
 function norm(d) {
   const n = {}, tot = {}; for (const p of d.parts) tot[p.type] = (tot[p.type] || 0) + 1;
-  return { wires: d.wires, parts: d.parts.map(p => { const q = { ...JSON.parse(JSON.stringify(T[p.type].props)), ...p }; n[p.type] = (n[p.type] || 0) + 1; if (!q.name && tot[p.type] > 1) q.name = _t(T[p.type].name) + ' ' + n[p.type]; return q; }) };
+  return { ...(typeof d.code === 'string' && d.code ? { code: d.code } : {}), wires: d.wires, parts: d.parts.map(p => { const q = { ...JSON.parse(JSON.stringify(T[p.type].props)), ...p }; n[p.type] = (n[p.type] || 0) + 1; if (!q.name && tot[p.type] > 1) q.name = _t(T[p.type].name) + ' ' + n[p.type]; return q; }) };
 }
 class Circuit {
   constructor(d0) {
